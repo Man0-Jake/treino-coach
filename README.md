@@ -13,6 +13,8 @@ Aplicação web para organizar alunos, manter uma biblioteca de exercícios e mo
 - Configuração de séries, repetições, descanso, carga, tempo e observações por exercício.
 - Edição, duplicação, arquivamento e exclusão de fichas.
 - Exportação da ficha em PDF para compartilhar com o aluno e CSV para abrir no Excel/Google Sheets.
+- Contas individuais para vários personais, com dados isolados por conta.
+- Convites de uso único para novos personais, gerados dentro de Configurações e válidos por 7 dias.
 - Conta protegida por senha e sessão armazenada no PostgreSQL.
 - Interface responsiva para computador, tablet e celular.
 
@@ -81,7 +83,7 @@ O esquema SQL está em `db/schema.sql`. A aplicação cria as tabelas automatica
 
 ## Observações
 
-- A configuração inicial cria **uma conta de personal por instalação**. Os alunos, exercícios personalizados e treinos ficam associados a essa conta.
+- A configuração inicial cria a primeira conta de personal usando `SETUP_KEY`. Depois disso, não há cadastro público aberto: um personal já autenticado deve ir a **Configurações → Convidar outro personal → Gerar convite** e enviar o link de uso único ao próximo personal. O convite expira em 7 dias. Cada conta possui alunos, exercícios personalizados e fichas separados; o catálogo de referência de exercícios é compartilhado.
 - Os caminhos de imagens existentes no JSON original são preservados como metadados; os arquivos de imagem em si não vieram junto com os JSONs enviados. Por isso, o catálogo usa cartões de texto e instruções em vez de mostrar imagens quebradas.
 - A ficha PDF é gerada no servidor com as informações salvas. Para entregar a ficha atualizada, salve as alterações antes de baixar o PDF.
 - Faça backups regulares do PostgreSQL. Este projeto é uma base funcional de gestão e organização; não substitui a avaliação profissional individual do aluno.
