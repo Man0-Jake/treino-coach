@@ -1,0 +1,82 @@
+CREATE TABLE IF NOT EXISTS trainers (
+  id UUID PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  email VARCHAR(190) NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS students (
+  id UUID PRIMARY KEY,
+  trainer_id UUID NOT NULL REFERENCES trainers(id) ON DELETE CASCADE,
+  name VARCHAR(140) NOT NULL,
+  email VARCHAR(190),
+  phone VARCHAR(40),
+  birth_date DATE,
+  goal VARCHAR(100),
+  level VARCHAR(30) NOT NULL DEFAULT 'iniciante',
+  notes TEXT,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS students_trainer_idx ON students(trainer_id, active, name);
+
+CREATE TABLE IF NOT EXISTS exercises (
+  id UUID PRIMARY KEY,
+  external_id VARCHAR(180) UNIQUE,
+  trainer_id UUID REFERENCES trainers(id) ON DELETE CASCADE,
+  name VARCHAR(180) NOT NULL,
+  force VARCHAR(40),
+  level VARCHAR(40),
+  mechanic VARCHAR(60),
+  equipment VARCHAR(90),
+  primary_muscles TEXT[] NOT NULL DEFAULT '{}',
+  secondary_muscles TEXT[] NOT NULL DEFAULT '{}',
+  instructions TEXT[] NOT NULL DEFAULT '{}',
+  category VARCHAR(70),
+  images TEXT[] NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS exercises_trainer_idx ON exercises(trainer_id);
+CREATE INDEX IF NOT EXISTS exercises_name_idx ON exercises USING GIN (to_tsvector('simple', name));
+CREATE INDEX IF NOT EXISTS exercises_primary_muscles_idx ON exercises USING GIN (primary_muscles);
+
+CREATE TABLE IF NOT EXISTS workout_plans (
+  id UUID PRIMARY KEY,
+  trainer_id UUID NOT NULL REFERENCES trainers(id) ON DELETE CASCADE,
+  student_id UUID NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  title VARCHAR(160) NOT NULL,
+  goal VARCHAR(120),
+  weekly_frequency INTEGER NOT NULL DEFAULT 3 CHECK (weekly_frequency BETWEEN 1 AND 14),
+  notes TEXT,
+  status VARCHAR(24) NOT NULL DEFAULT 'active' CHECK (status IN ('draft', 'active', 'archived')),
+  starts_on DATE,
+  ends_on DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS workout_plans_trainer_idx ON workout_plans(trainer_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS workout_plans_student_idx ON workout_plans(student_id);
+
+CREATE TABLE IF NOT EXISTS workout_days (
+  id UUID PRIMARY KEY,
+  plan_id UUID NOT NULL REFERENCES workout_plans(id) ON DELETE CASCADE,
+  label VARCHAR(90) NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS workout_days_plan_idx ON workout_days(plan_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS workout_exercises (
+  id UUID PRIMARY KEY,
+  day_id UUID NOT NULL REFERENCES workout_days(id) ON DELETE CASCADE,
+  exercise_id UUID NOT NULL REFERENCES exercises(id) ON DELETE RESTRICT,
+  sets INTEGER NOT NULL DEFAULT 3 CHECK (sets BETWEEN 1 AND 20),
+  reps VARCHAR(40) NOT NULL DEFAULT '10-12',
+  rest_seconds INTEGER NOT NULL DEFAULT 60 CHECK (rest_seconds BETWEEN 0 AND 900),
+  load VARCHAR(60),
+  tempo VARCHAR(30),
+  notes TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS workout_exercises_day_idx ON workout_exercises(day_id, sort_order);
