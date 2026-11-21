@@ -71,6 +71,8 @@ app.use(session({
 app.use(express.static(path.join(__dirname, '..', 'public'), { extensions: ['html'] }));
 
 const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 12, standardHeaders: 'draft-7', legacyHeaders: false });
+const inviteLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false });
+const registrationLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 8, standardHeaders: 'draft-7', legacyHeaders: false });
 const id = () => crypto.randomUUID();
 const clean = (value, max = 5000) => String(value ?? '').trim().slice(0, max);
 const asArray = (value) => Array.isArray(value) ? value.map(v => clean(v, 500)).filter(Boolean) : [];
@@ -79,6 +81,8 @@ const asInt = (value, fallback, min, max) => {
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 };
 const validEmail = value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+const hashInviteToken = token => crypto.createHash('sha256').update(token).digest('hex');
+const validInviteToken = token => /^[A-Za-z0-9_-]{40,50}$/.test(token);
 
 async function initializeDatabase() {
   const schema = fs.readFileSync(path.join(__dirname, '..', 'db', 'schema.sql'), 'utf8');
@@ -134,12 +138,106 @@ async function ownedExercise(trainerId, exerciseId) {
   return result.rowCount > 0;
 }
 
-// Primeiro acesso: cria o unico perfil de personal neste ambiente.
+// Primeiro acesso da instalacao: cria a primeira conta de personal.
 app.get('/api/setup-status', async (_req, res) => {
   try {
     const result = await pool.query('SELECT EXISTS (SELECT 1 FROM trainers) AS configured');
     res.json({ configured: result.rows[0].configured });
   } catch (error) { handleError(res, error, 'Falha ao verificar a configuracao inicial.'); }
+});
+
+// Um personal autenticado pode gerar convites de uso unico para outros personais.
+// O token em texto puro so e mostrado uma vez; no banco armazenamos apenas seu SHA-256.
+app.post('/api/invites', requireAuth, inviteLimiter, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(741902612)');
+    const active = await client.query(
+      `SELECT COUNT(*)::int AS total FROM trainer_invites
+       WHERE created_by=$1 AND used_at IS NULL AND expires_at > NOW()`,
+      [req.session.trainerId]
+    );
+    if (active.rows[0].total >= 5) {
+      await client.query('ROLLBACK');
+      return res.status(429).json({ error: 'Voce ja possui 5 convites ativos. Aguarde um convite expirar ou ser utilizado.' });
+    }
+    const token = crypto.randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    await client.query(
+      'INSERT INTO trainer_invites (id,created_by,token_hash,expires_at) VALUES ($1,$2,$3,$4)',
+      [id(), req.session.trainerId, hashInviteToken(token), expiresAt]
+    );
+    await client.query('COMMIT');
+    res.status(201).json({ token, expiresAt: expiresAt.toISOString() });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    handleError(res, error, 'Nao foi possivel gerar o convite.');
+  } finally { client.release(); }
+});
+
+app.get('/api/invites/validate', inviteLimiter, async (req, res) => {
+  const token = String(req.query.token || '');
+  if (!validInviteToken(token)) return res.status(400).json({ valid: false, error: 'Convite invalido ou incompleto.' });
+  try {
+    const result = await pool.query(
+      `SELECT expires_at FROM trainer_invites
+       WHERE token_hash=$1 AND used_at IS NULL AND expires_at > NOW()`,
+      [hashInviteToken(token)]
+    );
+    if (!result.rowCount) return res.status(410).json({ valid: false, error: 'Este convite ja foi utilizado ou expirou. Peca um novo convite ao personal.' });
+    res.json({ valid: true, expiresAt: result.rows[0].expires_at });
+  } catch (error) { handleError(res, error, 'Falha ao validar o convite.'); }
+});
+
+app.post('/api/register', registrationLimiter, async (req, res) => {
+  const name = clean(req.body.name, 120);
+  const email = clean(req.body.email, 190).toLowerCase();
+  const password = String(req.body.password || '');
+  const token = String(req.body.token || '');
+  if (!validInviteToken(token)) return res.status(403).json({ error: 'Convite invalido. Solicite um novo convite.' });
+  if (name.length < 2 || !validEmail(email) || password.length < 10) {
+    return res.status(400).json({ error: 'Informe nome, e-mail valido e senha com pelo menos 10 caracteres.' });
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  const client = await pool.connect();
+  let trainer;
+  try {
+    await client.query('BEGIN');
+    const invite = await client.query(
+      `SELECT id FROM trainer_invites
+       WHERE token_hash=$1 AND used_at IS NULL AND expires_at > NOW()
+       FOR UPDATE`,
+      [hashInviteToken(token)]
+    );
+    if (!invite.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(410).json({ error: 'Este convite ja foi utilizado ou expirou. Peca um novo convite ao personal.' });
+    }
+    const trainerId = id();
+    const inserted = await client.query(
+      'INSERT INTO trainers (id,name,email,password_hash) VALUES ($1,$2,$3,$4) RETURNING id,name,email',
+      [trainerId, name, email, passwordHash]
+    );
+    await client.query(
+      'UPDATE trainer_invites SET used_at=NOW(),accepted_trainer_id=$1 WHERE id=$2',
+      [trainerId, invite.rows[0].id]
+    );
+    await client.query('COMMIT');
+    trainer = inserted.rows[0];
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.code === '23505') return res.status(409).json({ error: 'Ja existe uma conta com este e-mail. Tente entrar ou use outro e-mail.' });
+    return handleError(res, error, 'Nao foi possivel criar a conta.');
+  } finally { client.release(); }
+
+  req.session.regenerate(error => {
+    if (error) return handleError(res, error, 'A conta foi criada, mas nao foi possivel iniciar a sessao. Entre com seu e-mail e senha.');
+    req.session.trainerId = trainer.id;
+    req.session.trainerName = trainer.name;
+    res.status(201).json({ trainer });
+  });
 });
 
 app.post('/api/setup', loginLimiter, async (req, res) => {

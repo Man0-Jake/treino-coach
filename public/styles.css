@@ -368,3 +368,12 @@ td { color: #cfd2d6; font-size: 10px; padding: 15px 18px; border-top: 1px solid 
   .dialog-form-grid .span-2 { grid-column: auto; }
   .auth-panel { padding: 23px; }
 }
+
+
+/* Convite seguro para novos personais */
+.invite-result { margin-top: 12px; padding: 12px; border: 1px solid #3a3f47; border-radius: 9px; background: #171a1f; }
+.invite-help { color: #aeb4bd; font-size: 10px; line-height: 1.55; margin: 0 0 10px; }
+.invite-url { width: 100%; box-sizing: border-box; height: 36px; border: 1px solid #363b44; border-radius: 7px; padding: 0 9px; margin-bottom: 9px; background: #101216; color: #e9eaec; font-size: 9px; }
+#createTrainerInvite:disabled { opacity: .65; cursor: wait; }
+@media (max-width: 980px) { .settings-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media (max-width: 620px) { .settings-grid { grid-template-columns: 1fr; } }

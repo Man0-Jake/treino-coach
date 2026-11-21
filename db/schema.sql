@@ -80,3 +80,17 @@ CREATE TABLE IF NOT EXISTS workout_exercises (
   sort_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS workout_exercises_day_idx ON workout_exercises(day_id, sort_order);
+
+
+-- Convites de uso unico para cadastrar outros personais na mesma instalacao.
+CREATE TABLE IF NOT EXISTS trainer_invites (
+  id UUID PRIMARY KEY,
+  created_by UUID NOT NULL REFERENCES trainers(id) ON DELETE CASCADE,
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ,
+  accepted_trainer_id UUID REFERENCES trainers(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS trainer_invites_creator_idx
+  ON trainer_invites(created_by, expires_at) WHERE used_at IS NULL;

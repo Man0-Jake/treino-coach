@@ -68,7 +68,7 @@ async function api(url, options = {}) {
   const contentType = response.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await response.json() : null;
   if (!response.ok) {
-    if (response.status === 401 && state.trainer) { state.trainer = null; showAuth(false); }
+    if (response.status === 401 && state.trainer) { state.trainer = null; showAuth('login'); }
     throw new Error(data?.error || `Erro ${response.status}`);
   }
   return data;
@@ -94,30 +94,39 @@ function closeDialog() {
   $('#dialogContent').innerHTML = '';
 }
 
-function showAuth(isSetup) {
+function showAuth(mode, inviteToken = '') {
+  const isSetup = mode === 'setup';
+  const isInvite = mode === 'invite';
   $('#appShell').classList.add('hidden');
   $('#authScreen').classList.remove('hidden');
-  const title = isSetup ? 'Crie sua conta' : 'Bem-vindo de volta';
+  const title = isSetup ? 'Crie sua conta' : isInvite ? 'Ative seu acesso' : 'Bem-vindo de volta';
   const subtitle = isSetup
-    ? 'Configure seu acesso de personal trainer para começar a cadastrar alunos e montar fichas.'
-    : 'Entre na sua área de trabalho para continuar gerenciando seus treinos.';
+    ? 'Configure o primeiro acesso do personal trainer.'
+    : isInvite
+      ? 'Voce recebeu um convite. Crie sua conta pessoal para comecar.'
+      : 'Entre na sua area de trabalho para continuar gerenciando seus treinos.';
   $('#authContent').innerHTML = `
     <div class="auth-title">${title}</div>
     <p class="auth-subtitle">${subtitle}</p>
     <div id="authError" class="auth-error hidden"></div>
     <form id="authForm" class="auth-form">
-      ${isSetup ? `<div class="form-field"><label for="authName">NOME DO PERSONAL</label><input id="authName" name="name" autocomplete="name" required minlength="2" placeholder="Seu nome"></div><div class="form-field"><label for="setupKey">CHAVE DE CONFIGURAÇÃO</label><input id="setupKey" name="setupKey" autocomplete="off" required placeholder="Chave definida no servidor"></div>` : ''}
+      ${(isSetup || isInvite) ? `<div class="form-field"><label for="authName">NOME DO PERSONAL</label><input id="authName" name="name" autocomplete="name" required minlength="2" placeholder="Seu nome"></div>` : ''}
+      ${isSetup ? `<div class="form-field"><label for="setupKey">CHAVE DE CONFIGURACAO</label><input id="setupKey" name="setupKey" autocomplete="off" required placeholder="Chave definida no servidor"></div>` : ''}
       <div class="form-field"><label for="authEmail">E-MAIL</label><input id="authEmail" name="email" type="email" autocomplete="username" required placeholder="voce@email.com"></div>
-      <div class="form-field"><label for="authPassword">SENHA</label><input id="authPassword" name="password" type="password" autocomplete="${isSetup ? 'new-password' : 'current-password'}" required minlength="${isSetup ? 10 : 1}" placeholder="${isSetup ? 'Pelo menos 10 caracteres' : 'Sua senha'}"></div>
-      <button class="button button-primary" type="submit">${isSetup ? 'Criar conta e acessar' : 'Entrar na plataforma'} <span>→</span></button>
-    </form>`;
+      <div class="form-field"><label for="authPassword">SENHA</label><input id="authPassword" name="password" type="password" autocomplete="${isSetup || isInvite ? 'new-password' : 'current-password'}" required minlength="${isSetup || isInvite ? 10 : 1}" placeholder="${isSetup || isInvite ? 'Pelo menos 10 caracteres' : 'Sua senha'}"></div>
+      <button class="button button-primary" type="submit">${isSetup ? 'Criar conta e acessar' : isInvite ? 'Aceitar convite e criar conta' : 'Entrar na plataforma'} <span>→</span></button>
+    </form>
+    ${isInvite ? '<p class="auth-subtitle">Este convite e individual, de uso unico e tem prazo de validade.</p>' : ''}`;
   $('#authForm').addEventListener('submit', async event => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const payload = Object.fromEntries(form.entries());
+    if (isInvite) payload.token = inviteToken;
     try {
-      const result = await api(isSetup ? '/api/setup' : '/api/login', { method: 'POST', body: JSON.stringify(payload) });
+      const endpoint = isSetup ? '/api/setup' : isInvite ? '/api/register' : '/api/login';
+      const result = await api(endpoint, { method: 'POST', body: JSON.stringify(payload) });
       state.trainer = result.trainer;
+      if (isInvite) history.replaceState(null, '', window.location.pathname + window.location.search);
       showApp();
     } catch (error) {
       const errorBox = $('#authError');
@@ -542,6 +551,32 @@ async function downloadFile(planId, format = 'pdf') {
   } catch (error) { toast(error.message, 'error'); }
 }
 
+async function createTrainerInvite() {
+  const button = $('#createTrainerInvite');
+  const resultBox = $('#trainerInviteResult');
+  if (!button || !resultBox) return;
+  button.disabled = true;
+  button.textContent = 'Gerando convite...';
+  try {
+    const data = await api('/api/invites', { method: 'POST', body: JSON.stringify({}) });
+    const inviteUrl = `${window.location.origin}/#convite=${encodeURIComponent(data.token)}`;
+    const expiration = new Date(data.expiresAt).toLocaleString('pt-BR');
+    resultBox.innerHTML = `
+      <p class="invite-help">Copie e envie este link ao seu amigo. Ele so pode ser usado uma vez e expira em ${escapeHtml(expiration)}.</p>
+      <input class="invite-url" id="trainerInviteUrl" readonly aria-label="Link de convite" value="${escapeHtml(inviteUrl)}">
+      <button type="button" class="button button-secondary button-small" id="copyTrainerInvite">Copiar link</button>`;
+    resultBox.classList.remove('hidden');
+    $('#copyTrainerInvite').addEventListener('click', async () => {
+      const input = $('#trainerInviteUrl');
+      try {
+        await navigator.clipboard.writeText(input.value);
+        toast('Link de convite copiado. Envie-o ao seu amigo.');
+      } catch (_) { input.focus(); input.select(); toast('Selecione e copie o link manualmente.', 'error'); }
+    });
+  } catch (error) { toast(error.message, 'error'); }
+  finally { button.disabled = false; button.textContent = 'Gerar novo convite ↗'; }
+}
+
 async function loadSettings() {
   try {
     const data = await api('/api/exercises?limit=1&page=1');
@@ -557,10 +592,11 @@ async function signOut() {
   state.trainer = null;
   state.planDraft = null;
   const status = await api('/api/setup-status').catch(() => ({ configured: true }));
-  showAuth(!status.configured);
+  showAuth(status.configured ? 'login' : 'setup');
 }
 $('#logoutButton').addEventListener('click', signOut);
 $('#settingsLogoutButton').addEventListener('click', signOut);
+$('#createTrainerInvite').addEventListener('click', createTrainerInvite);
 $('#quickAddButton').addEventListener('click', () => openStudentForm());
 $('#newStudentButton').addEventListener('click', () => openStudentForm());
 $('#emptyNewStudent').addEventListener('click', () => openStudentForm());
@@ -678,14 +714,29 @@ $('#appDialog').addEventListener('click', event => {
 (async function bootstrap() {
   try {
     const status = await api('/api/setup-status');
-    if (!status.configured) return showAuth(true);
+    if (!status.configured) return showAuth('setup');
+
+    const inviteToken = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('convite');
+    if (inviteToken) {
+      try {
+        await api(`/api/invites/validate?token=${encodeURIComponent(inviteToken)}`);
+        return showAuth('invite', inviteToken);
+      } catch (error) {
+        showAuth('login');
+        const errorBox = $('#authError');
+        errorBox.textContent = error.message || 'Convite invalido ou expirado. Peça outro convite.';
+        errorBox.classList.remove('hidden');
+        return;
+      }
+    }
+
     try {
       const data = await api('/api/me');
       state.trainer = data.trainer;
       showApp();
-    } catch (_) { showAuth(false); }
+    } catch (_) { showAuth('login'); }
   } catch (error) {
-    showAuth(false);
+    showAuth('login');
     const errorBox = document.createElement('div');
     errorBox.className = 'auth-error';
     errorBox.textContent = 'Não foi possível conectar ao servidor. Confira a configuração do banco de dados.';
