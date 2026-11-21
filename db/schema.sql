@@ -94,3 +94,59 @@ CREATE TABLE IF NOT EXISTS trainer_invites (
 );
 CREATE INDEX IF NOT EXISTS trainer_invites_creator_idx
   ON trainer_invites(created_by, expires_at) WHERE used_at IS NULL;
+
+-- Migração aditiva de monitoramento e administração.
+-- Não remove nem recria contas, alunos, exercícios ou fichas existentes.
+ALTER TABLE trainers
+  ADD COLUMN IF NOT EXISTS role VARCHAR(20) NOT NULL DEFAULT 'trainer';
+ALTER TABLE trainers
+  ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+
+-- Em instalações existentes sem administrador, promove a conta mais antiga
+-- (a conta que fez a configuração inicial da plataforma).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM trainers WHERE role = 'admin') THEN
+    UPDATE trainers
+       SET role = 'admin'
+     WHERE id = (
+       SELECT id FROM trainers ORDER BY created_at ASC, id ASC LIMIT 1
+     );
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id UUID PRIMARY KEY,
+  trainer_id UUID REFERENCES trainers(id) ON DELETE SET NULL,
+  actor_email VARCHAR(190),
+  event_type VARCHAR(60) NOT NULL,
+  action VARCHAR(120) NOT NULL,
+  method VARCHAR(10),
+  route VARCHAR(240),
+  resource_type VARCHAR(60),
+  resource_id VARCHAR(120),
+  ip_address INET,
+  user_agent VARCHAR(500),
+  success BOOLEAN NOT NULL DEFAULT TRUE,
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS audit_events_created_idx ON audit_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_events_trainer_idx ON audit_events(trainer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_events_type_idx ON audit_events(event_type, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS audit_sessions (
+  id UUID PRIMARY KEY,
+  session_hash CHAR(64) NOT NULL UNIQUE,
+  trainer_id UUID NOT NULL REFERENCES trainers(id) ON DELETE CASCADE,
+  ip_address INET,
+  user_agent VARCHAR(500),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  ended_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS audit_sessions_trainer_idx ON audit_sessions(trainer_id, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS audit_sessions_active_idx ON audit_sessions(expires_at, last_seen_at)
+  WHERE revoked_at IS NULL AND ended_at IS NULL;

@@ -14,7 +14,11 @@ Aplicação web para organizar alunos, manter uma biblioteca de exercícios e mo
 - Edição, duplicação, arquivamento e exclusão de fichas.
 - Exportação da ficha em PDF para compartilhar com o aluno e CSV para abrir no Excel/Google Sheets.
 - Contas individuais para vários personais, com dados isolados por conta.
-- Convites de uso único para novos personais, gerados dentro de Configurações e válidos por 7 dias.
+- Convites de uso único para novos personais, gerados pelo administrador geral dentro de Configurações e válidos por 7 dias.
+- Papel de administrador geral e papel de personal, com rotas administrativas protegidas no servidor.
+- Painel de monitoramento com contas, logins bem-sucedidos e recusados, sessões e histórico de alterações.
+- Registro de IP e navegador para auditoria de acesso, sem armazenar senhas nem conteúdo dos formulários.
+- Encerramento administrativo de sessões de outros dispositivos.
 - Conta protegida por senha e sessão armazenada no PostgreSQL.
 - Interface responsiva para computador, tablet e celular.
 
@@ -69,6 +73,16 @@ A aplicação pode ser publicada em um serviço Node.js (por exemplo, Render) e 
 5. Depois da publicação, abra a URL do site e crie a conta usando a `SETUP_KEY` configurada.
 
 Existe um arquivo `render.yaml` com a configuração inicial sugerida. Em produção, use um banco PostgreSQL gerenciado com backup e armazenamento persistente. Não utilize o PostgreSQL de um container efêmero como banco de produção.
+
+## Monitoramento e migração de dados
+
+Antes da atualização, recomenda-se criar um backup ou ponto de restauração no Neon. Na inicialização, `db/schema.sql` executa uma migração **aditiva**: adiciona `role` e `is_active` à tabela `trainers` e cria `audit_events` e `audit_sessions` caso ainda não existam. Não apaga nem recria contas, alunos, exercícios, fichas ou sessões existentes. Em uma instalação existente sem administrador marcado, a conta de personal mais antiga é promovida a `admin`; na instalação nova, a conta criada em `/api/setup` recebe o papel `admin`. Contas criadas por convite recebem o papel `trainer`.
+
+O menu **Monitoramento** aparece somente para administradores. Além da ocultação na interface, todos os endpoints `/api/admin/*` verificam a função `admin` no servidor. O painel apresenta contas, logins, tentativas de login recusadas, sessões, IP, navegador e alterações de alunos/exercícios/fichas. O administrador pode revogar sessões de outros dispositivos, mas não a sessão que está usando no momento.
+
+Para fins de segurança e privacidade, o sistema registra e-mail informado em tentativa de login, endereço IP, user-agent, horário e tipo de evento. Não registra senha nem conteúdo dos formulários. Eventos e sessões de auditoria com mais de 180 dias são eliminados na inicialização. Informe os usuários sobre esse monitoramento e documente a finalidade e a retenção na política de privacidade/LGPD da instalação.
+
+**Limite dos dados históricos:** os eventos só passam a ser registrados depois desta versão. Sessões anteriores à atualização serão reconhecidas quando fizerem a próxima requisição autenticada; o sistema não consegue reconstruir logins ou atividades ocorridos antes da instalação do monitoramento.
 
 ## Estrutura de dados
 

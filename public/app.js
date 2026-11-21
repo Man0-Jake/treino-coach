@@ -15,12 +15,13 @@ const state = {
   planTimer: null,
   planDraft: null,
   selectedDay: 0,
-  editingStudentId: null
+  editingStudentId: null,
+  adminRefreshTimer: null
 };
 
 const viewTitles = {
   dashboard: 'Visão geral', students: 'Alunos', exercises: 'Exercícios',
-  workouts: 'Fichas de treino', editor: 'Montar ficha', settings: 'Configurações'
+  workouts: 'Fichas de treino', editor: 'Montar ficha', settings: 'Configurações', admin: 'Monitoramento'
 };
 
 const labels = {
@@ -53,6 +54,13 @@ function dateLabel(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+function dateTimeLabel(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
 }
 
 function statusLabel(status) {
@@ -146,6 +154,9 @@ function showApp() {
   $('#topUserName').textContent = state.trainer.name;
   $('#settingsName').textContent = state.trainer.name;
   $('#settingsEmail').textContent = state.trainer.email;
+  $('#settingsRole').textContent = state.trainer.role === 'admin' ? 'Administrador geral' : 'Personal trainer';
+  $$('.admin-only').forEach(element => element.classList.toggle('hidden', state.trainer.role !== 'admin'));
+  $('#mobileBottomNav').classList.toggle('is-admin', state.trainer.role === 'admin');
   $('#todayLabel').textContent = new Date().toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short' });
   navigate('dashboard', true);
   loadDashboard();
@@ -153,6 +164,7 @@ function showApp() {
 
 function navigate(view, force = false) {
   if (!viewTitles[view]) return;
+  if (view === 'admin' && state.trainer?.role !== 'admin') { toast('Acesso restrito ao administrador geral.', 'error'); return; }
   if (state.currentView === 'editor' && view !== 'editor' && !force && state.planDraft) {
     if (!confirm('Sair da edição? As alterações não salvas serão perdidas.')) return;
   }
@@ -165,6 +177,7 @@ function navigate(view, force = false) {
   if (view === 'exercises') loadExercises(1);
   if (view === 'workouts') loadPlans();
   if (view === 'settings') loadSettings();
+  if (view === 'admin') loadAdminPanel();
 }
 
 async function loadDashboard() {
@@ -551,6 +564,91 @@ async function downloadFile(planId, format = 'pdf') {
   } catch (error) { toast(error.message, 'error'); }
 }
 
+function adminStatusPill(status) {
+  const normalized = String(status || '').toLowerCase();
+  const active = normalized === 'ativa' || normalized === 'ativo';
+  const failed = normalized === 'revogada' || normalized === 'expirada' || normalized === 'encerrada' || normalized === 'inativa' || normalized === 'inativo';
+  return `<span class="status-pill ${active ? 'status-active' : failed ? 'status-archived' : 'status-draft'}">${escapeHtml(status || '—')}</span>`;
+}
+
+function userAgentLabel(value) {
+  const ua = String(value || 'Dispositivo não identificado');
+  if (/Edg\//i.test(ua)) return 'Microsoft Edge';
+  if (/OPR\//i.test(ua)) return 'Opera';
+  if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) return 'Google Chrome';
+  if (/Firefox\//i.test(ua)) return 'Mozilla Firefox';
+  if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) return 'Safari';
+  return ua.slice(0, 88);
+}
+
+async function loadAdminPanel() {
+  if (state.trainer?.role !== 'admin') return;
+  const refresh = $('#refreshAdminButton');
+  if (refresh) { refresh.disabled = true; refresh.textContent = 'Atualizando...'; }
+  try {
+    const [overview, accounts, sessions, activity] = await Promise.all([
+      api('/api/admin/overview'),
+      api('/api/admin/trainers'),
+      api('/api/admin/sessions'),
+      api('/api/admin/activity?limit=200')
+    ]);
+
+    const stats = [
+      { title: 'Personais cadastrados', value: overview.stats.trainers, sub: `${overview.stats.activeTrainers} contas ativas`, icon: '♙' },
+      { title: 'Sessões ativas', value: overview.stats.activeSessions, sub: 'Atividade nos últimos 15 minutos', icon: '◉' },
+      { title: 'Logins hoje', value: overview.stats.loginsToday, sub: `${overview.stats.failedLogins24h} tentativas recusadas em 24h`, icon: '↗' },
+      { title: 'Alunos cadastrados', value: overview.stats.students, sub: `${overview.stats.plans} fichas de treino`, icon: '▤' }
+    ];
+    $('#adminStats').innerHTML = stats.map(stat => `
+      <article class="stat-card"><div class="stat-top"><span>${escapeHtml(stat.title)}</span><span class="stat-icon">${stat.icon}</span></div>
+      <div class="stat-value">${Number(stat.value || 0).toLocaleString('pt-BR')}</div><div class="stat-foot">${escapeHtml(stat.sub)}</div></article>`).join('');
+
+    $('#adminAccountsCount').textContent = `${accounts.trainers.length} contas`;
+    $('#adminAccountsBody').innerHTML = accounts.trainers.length ? accounts.trainers.map(account => `
+      <tr>
+        <td><div class="admin-user-cell"><div class="avatar">${escapeHtml(initials(account.name))}</div><div><strong>${escapeHtml(account.name)}</strong><small>${escapeHtml(account.email)}</small></div></div></td>
+        <td>${account.role === 'admin' ? '<span class="admin-role">Administrador</span>' : 'Personal'}</td>
+        <td>${dateLabel(account.created_at)}</td><td>${dateTimeLabel(account.last_login)}</td>
+        <td>${Number(account.students_count || 0)}</td><td>${Number(account.active_sessions || 0)}</td>
+        <td>${adminStatusPill(account.is_active ? 'Ativa' : 'Inativa')}</td>
+      </tr>`).join('') : '<tr><td colspan="7">Nenhuma conta cadastrada.</td></tr>';
+
+    $('#adminSessionsCount').textContent = `${sessions.sessions.length} registros`;
+    $('#adminSessionsBody').innerHTML = sessions.sessions.length ? sessions.sessions.map(item => `
+      <tr>
+        <td><div class="admin-user-cell compact"><div><strong>${escapeHtml(item.trainer_name)}</strong><small>${escapeHtml(item.email)}</small></div></div></td>
+        <td>${adminStatusPill(item.status)}</td><td>${dateTimeLabel(item.last_seen_at)}</td>
+        <td>${escapeHtml(item.ip_address || '—')}</td>
+        <td><span title="${escapeHtml(item.user_agent || '')}">${escapeHtml(userAgentLabel(item.user_agent))}</span></td>
+        <td>${item.is_current ? '<span class="admin-current-session">Este acesso</span>' : ['ativa','inativa'].includes(item.status) ? `<button class="button button-danger button-small" data-revoke-session="${escapeHtml(item.id)}">Encerrar</button>` : '—'}</td>
+      </tr>`).join('') : '<tr><td colspan="6">Nenhuma sessão registrada ainda.</td></tr>';
+
+    $('#adminActivityCount').textContent = `${activity.events.length} eventos`;
+    $('#adminActivityBody').innerHTML = activity.events.length ? activity.events.map(item => {
+      const kind = item.event_type === 'login_success' ? 'Acesso' : item.event_type === 'login_failed' ? 'Tentativa recusada' : item.event_type === 'logout' ? 'Saída' : item.event_type === 'account_created' ? 'Conta criada' : item.event_type === 'session_revoked' ? 'Sessão encerrada' : 'Alteração';
+      const reason = item.details?.reason === 'account_disabled' ? 'Conta desativada' : item.details?.reason === 'invalid_credentials' ? 'Credenciais inválidas' : (item.route || '—');
+      return `<tr>
+        <td><div class="admin-user-cell compact"><div><strong>${escapeHtml(item.actor_name || item.actor_email || 'Desconhecido')}</strong><small>${escapeHtml(item.actor_email || '')}</small></div></div></td>
+        <td><strong>${escapeHtml(item.action || kind)}</strong><small class="admin-subline">${escapeHtml(kind)}</small></td>
+        <td>${item.success ? '<span class="status-pill status-active">Sucesso</span>' : '<span class="status-pill status-failed">Recusado</span>'}</td>
+        <td>${dateTimeLabel(item.created_at)}</td><td>${escapeHtml(item.ip_address || '—')}</td><td><span title="${escapeHtml(item.user_agent || '')}">${escapeHtml(reason)}</span></td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="6">As atividades aparecerão aqui conforme os usuários utilizarem o sistema.</td></tr>';
+  } catch (error) { toast(error.message, 'error'); }
+  finally {
+    if (refresh) { refresh.disabled = false; refresh.textContent = '↻ Atualizar dados'; }
+  }
+}
+
+async function revokeAdminSession(sessionId) {
+  if (!confirm('Encerrar esta sessão? O usuário precisará entrar novamente nesse dispositivo.')) return;
+  try {
+    await api(`/api/admin/sessions/${encodeURIComponent(sessionId)}/revoke`, { method: 'POST', body: JSON.stringify({}) });
+    toast('Sessão marcada para encerramento.');
+    await loadAdminPanel();
+  } catch (error) { toast(error.message, 'error'); }
+}
+
 async function createTrainerInvite() {
   const button = $('#createTrainerInvite');
   const resultBox = $('#trainerInviteResult');
@@ -597,6 +695,11 @@ async function signOut() {
 $('#logoutButton').addEventListener('click', signOut);
 $('#settingsLogoutButton').addEventListener('click', signOut);
 $('#createTrainerInvite').addEventListener('click', createTrainerInvite);
+$('#refreshAdminButton').addEventListener('click', loadAdminPanel);
+$('#adminSessionsBody').addEventListener('click', event => {
+  const button = event.target.closest('[data-revoke-session]');
+  if (button) revokeAdminSession(button.dataset.revokeSession);
+});
 $('#quickAddButton').addEventListener('click', () => openStudentForm());
 $('#newStudentButton').addEventListener('click', () => openStudentForm());
 $('#emptyNewStudent').addEventListener('click', () => openStudentForm());

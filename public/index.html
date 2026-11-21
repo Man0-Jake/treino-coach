@@ -33,6 +33,7 @@
         <button class="nav-item" data-view="students"><span class="nav-icon">♙</span>Alunos</button>
         <button class="nav-item" data-view="exercises"><span class="nav-icon">✣</span>Exercícios</button>
         <button class="nav-item" data-view="workouts"><span class="nav-icon">▤</span>Fichas de treino</button>
+        <button class="nav-item admin-only hidden" id="adminNavButton" data-view="admin"><span class="nav-icon">⌁</span>Monitoramento</button>
       </nav>
       <div class="sidebar-bottom">
         <div class="sidebar-label">PREFERÊNCIAS</div>
@@ -45,11 +46,12 @@
       </div>
     </aside>
 
-    <nav class="mobile-bottom-nav" aria-label="Navegação mobile">
+    <nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Navegação mobile">
       <button class="nav-item active" data-view="dashboard"><span class="nav-icon">▦</span><small>Início</small></button>
       <button class="nav-item" data-view="students"><span class="nav-icon">♙</span><small>Alunos</small></button>
       <button class="nav-item" data-view="exercises"><span class="nav-icon">✣</span><small>Exercícios</small></button>
       <button class="nav-item" data-view="workouts"><span class="nav-icon">▤</span><small>Fichas</small></button>
+      <button class="nav-item admin-only hidden" data-view="admin"><span class="nav-icon">⌁</span><small>Admin</small></button>
       <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span><small>Ajustes</small></button>
     </nav>
 
@@ -126,11 +128,34 @@
         <section class="view-section hidden" id="view-settings">
           <div class="page-heading"><div><p class="eyebrow">PREFERÊNCIAS</p><h1>Configurações</h1><p class="muted">Informações da sua conta e dados do sistema.</p></div></div>
           <div class="settings-grid">
-            <article class="panel settings-card"><span class="settings-icon">♙</span><h2>Perfil do personal</h2><p>Conta utilizada para organizar alunos, exercícios e fichas.</p><div class="settings-info"><span>Nome</span><strong id="settingsName">—</strong></div><div class="settings-info"><span>E-mail</span><strong id="settingsEmail">—</strong></div><button class="button button-secondary" id="settingsLogoutButton" style="width:100%;margin-top:14px">Sair da conta ↪</button></article>
+            <article class="panel settings-card"><span class="settings-icon">♙</span><h2>Perfil do personal</h2><p>Conta utilizada para organizar alunos, exercícios e fichas.</p><div class="settings-info"><span>Nome</span><strong id="settingsName">—</strong></div><div class="settings-info"><span>E-mail</span><strong id="settingsEmail">—</strong></div><div class="settings-info"><span>Perfil de acesso</span><strong id="settingsRole">—</strong></div><button class="button button-secondary" id="settingsLogoutButton" style="width:100%;margin-top:14px">Sair da conta ↪</button></article>
             <article class="panel settings-card"><span class="settings-icon">✣</span><h2>Biblioteca de exercícios</h2><p>O catálogo inicial foi carregado a partir do arquivo em português enviado no projeto.</p><div class="settings-info"><span>Exercícios de referência</span><strong>873</strong></div><div class="settings-info"><span>Exercícios personalizados</span><strong id="customExerciseCount">—</strong></div></article>
             <article class="panel settings-card"><span class="settings-icon">▤</span><h2>Armazenamento</h2><p>Alunos e treinos são persistidos em um banco de dados PostgreSQL.</p><div class="settings-info"><span>Banco de dados</span><strong>PostgreSQL</strong></div><div class="settings-info"><span>Exportação</span><strong>PDF por ficha</strong></div></article>
-            <article class="panel settings-card"><span class="settings-icon">✉</span><h2>Convidar outro personal</h2><p>Gere um link individual para seu amigo criar a própria conta. O convite pode ser usado uma vez e expira em 7 dias.</p><button class="button button-primary" id="createTrainerInvite" style="width:100%">Gerar convite ↗</button><div id="trainerInviteResult" class="invite-result hidden" aria-live="polite"></div></article>
+            <article class="panel settings-card admin-only hidden"><span class="settings-icon">✉</span><h2>Convidar outro personal</h2><p>Gere um link individual para seu amigo criar a própria conta. O convite pode ser usado uma vez e expira em 7 dias.</p><button class="button button-primary" id="createTrainerInvite" style="width:100%">Gerar convite ↗</button><div id="trainerInviteResult" class="invite-result hidden" aria-live="polite"></div></article>
           </div>
+        </section>
+
+        <section class="view-section hidden" id="view-admin">
+          <div class="page-heading">
+            <div><p class="eyebrow">ADMINISTRAÇÃO DA PLATAFORMA</p><h1>Monitoramento</h1><p class="muted">Acompanhe contas, acessos, sessões e atividades da instalação.</p></div>
+            <button class="button button-secondary" id="refreshAdminButton">↻ Atualizar dados</button>
+          </div>
+          <div class="stats-grid admin-stats" id="adminStats">
+            <div class="stat-card skeleton"></div><div class="stat-card skeleton"></div><div class="stat-card skeleton"></div><div class="stat-card skeleton"></div>
+          </div>
+          <article class="panel admin-panel">
+            <div class="panel-heading"><div><h2>Contas de personal</h2><p>Contas cadastradas, último login e sessões recentes.</p></div><span class="admin-count" id="adminAccountsCount">—</span></div>
+            <div class="table-scroll"><table class="admin-table"><thead><tr><th>PERSONAL</th><th>PERFIL</th><th>CADASTRO</th><th>ÚLTIMO LOGIN</th><th>ALUNOS</th><th>SESSÕES ATIVAS</th><th>STATUS</th></tr></thead><tbody id="adminAccountsBody"><tr><td colspan="7">Carregando contas...</td></tr></tbody></table></div>
+          </article>
+          <article class="panel admin-panel">
+            <div class="panel-heading"><div><h2>Sessões e dispositivos</h2><p>Sessões vistas nos últimos 180 dias. A atividade recente é atualizada quando o usuário faz requisições.</p></div><span class="admin-count" id="adminSessionsCount">—</span></div>
+            <div class="table-scroll"><table class="admin-table"><thead><tr><th>PERSONAL</th><th>STATUS</th><th>ÚLTIMA ATIVIDADE</th><th>IP</th><th>NAVEGADOR / DISPOSITIVO</th><th></th></tr></thead><tbody id="adminSessionsBody"><tr><td colspan="6">Carregando sessões...</td></tr></tbody></table></div>
+          </article>
+          <article class="panel admin-panel">
+            <div class="panel-heading"><div><h2>Histórico de atividades</h2><p>Logins, tentativas recusadas e alterações realizadas no sistema.</p></div><span class="admin-count" id="adminActivityCount">Últimos 200 eventos</span></div>
+            <div class="table-scroll"><table class="admin-table"><thead><tr><th>QUEM</th><th>ATIVIDADE</th><th>RESULTADO</th><th>DATA E HORA</th><th>IP</th><th>DETALHE</th></tr></thead><tbody id="adminActivityBody"><tr><td colspan="6">Carregando atividades...</td></tr></tbody></table></div>
+          </article>
+          <p class="admin-privacy-note">Privacidade: o histórico registra e-mail tentado, endereço IP e navegador para segurança. Os eventos e registros de sessão são retidos por até 180 dias. Não são armazenadas senhas nem conteúdo dos formulários.</p>
         </section>
       </div>
     </main>

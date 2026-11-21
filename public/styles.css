@@ -377,3 +377,32 @@ td { color: #cfd2d6; font-size: 10px; padding: 15px 18px; border-top: 1px solid 
 #createTrainerInvite:disabled { opacity: .65; cursor: wait; }
 @media (max-width: 980px) { .settings-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media (max-width: 620px) { .settings-grid { grid-template-columns: 1fr; } }
+
+
+/* Painel de monitoramento do administrador geral */
+.admin-panel { margin-top: 16px; padding: 18px 0 0; overflow: hidden; }
+.admin-panel .panel-heading { padding: 0 18px; margin-bottom: 14px; }
+.admin-count { color: #858b94; font-size: 10px; white-space: nowrap; }
+.admin-table { min-width: 760px; }
+.admin-table th { padding: 12px 14px; }
+.admin-table td { padding: 12px 14px; vertical-align: middle; }
+.admin-user-cell { display: flex; align-items: center; gap: 9px; min-width: 180px; }
+.admin-user-cell .avatar { width: 29px; height: 29px; font-size: 9px; }
+.admin-user-cell strong, .admin-user-cell small { display: block; }
+.admin-user-cell strong { color: #f2f3f4; font-size: 10px; }
+.admin-user-cell small, .admin-subline { color: #848b95; font-size: 9px; margin-top: 3px; }
+.admin-user-cell.compact { min-width: 145px; }
+.admin-role { display: inline-flex; border: 1px solid rgba(240,68,24,.28); color: #ff987d; background: rgba(240,68,24,.09); padding: 4px 7px; border-radius: 6px; font-size: 9px; font-weight: 700; }
+.admin-current-session { color: #61d5a4; font-size: 9px; white-space: nowrap; }
+.status-failed { color: #ff8585; background: rgba(255,100,100,.1); }
+.admin-privacy-note { margin: 14px 2px 0; color: #858b94; font-size: 9px; line-height: 1.65; }
+#refreshAdminButton:disabled { opacity: .65; cursor: wait; }
+@media (max-width: 620px) {
+  .admin-panel { padding-top: 14px; }
+  .admin-panel .panel-heading { align-items: flex-start; }
+  .admin-stats .stat-card { min-height: 108px; }
+  .mobile-bottom-nav .nav-item { min-width: 0; }
+  .mobile-bottom-nav .nav-item small { font-size: 7px; }
+}
+
+@media (max-width: 620px) { .mobile-bottom-nav.is-admin { grid-template-columns: repeat(6,1fr); } }

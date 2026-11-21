@@ -84,9 +84,16 @@ const validEmail = value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 const hashInviteToken = token => crypto.createHash('sha256').update(token).digest('hex');
 const validInviteToken = token => /^[A-Za-z0-9_-]{40,50}$/.test(token);
 
+async function cleanupAuditHistory() {
+  await pool.query("DELETE FROM audit_events WHERE created_at < NOW() - INTERVAL '180 days'");
+  await pool.query("DELETE FROM audit_sessions WHERE created_at < NOW() - INTERVAL '180 days'");
+}
+
 async function initializeDatabase() {
   const schema = fs.readFileSync(path.join(__dirname, '..', 'db', 'schema.sql'), 'utf8');
   await pool.query(schema);
+  // Retencao operacional: eventos e sessoes antigas sao removidos apos 180 dias.
+  await cleanupAuditHistory();
 
   const catalogPath = path.join(__dirname, '..', 'data', 'exercises-ptbr-full-translation.json');
   const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
@@ -116,17 +123,118 @@ async function initializeDatabase() {
   }
 }
 
-function requireAuth(req, res, next) {
-  if (!req.session.trainerId) return res.status(401).json({ error: 'Sua sessao expirou. Entre novamente.' });
-  next();
-}
-
 function handleError(res, error, message = 'Nao foi possivel concluir a operacao.') {
   console.error(error);
   if (error.code === '23505') return res.status(409).json({ error: 'Ja existe um registro com esses dados.' });
   if (error.code === '23503') return res.status(400).json({ error: 'Existe um vinculo invalido ou um registro em uso.' });
   return res.status(500).json({ error: message });
 }
+
+const hashSessionId = sessionId => crypto.createHash('sha256').update(String(sessionId || '')).digest('hex');
+const requestIp = req => (req.ip && req.ip !== '::1' ? req.ip : req.ip === '::1' ? '127.0.0.1' : null);
+const requestAgent = req => clean(req.get('user-agent') || '', 500) || null;
+
+async function logAuditEvent(req, { trainerId = null, email = null, eventType, action, method = null, route = null, resourceType = null, resourceId = null, success = true, details = {} }) {
+  try {
+    await pool.query(
+      `INSERT INTO audit_events
+        (id,trainer_id,actor_email,event_type,action,method,route,resource_type,resource_id,ip_address,user_agent,success,details)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
+      [id(), trainerId, email, eventType, action, method, route, resourceType, resourceId,
+        requestIp(req), requestAgent(req), success, JSON.stringify(details || {})]
+    );
+  } catch (error) {
+    // Auditoria nunca deve interromper o fluxo principal da aplicacao.
+    console.error('Falha ao gravar evento de auditoria:', error.message);
+  }
+}
+
+async function recordAuditSession(req, trainerId) {
+  const sessionHash = hashSessionId(req.sessionID);
+  const expiresAt = new Date(Date.now() + (req.session?.cookie?.maxAge || 12 * 60 * 60 * 1000));
+  await pool.query(
+    `INSERT INTO audit_sessions (id,session_hash,trainer_id,ip_address,user_agent,created_at,last_seen_at,expires_at)
+     VALUES ($1,$2,$3,$4,$5,NOW(),NOW(),$6)
+     ON CONFLICT (session_hash) DO UPDATE SET
+       last_seen_at=NOW(), expires_at=EXCLUDED.expires_at,
+       ip_address=EXCLUDED.ip_address, user_agent=EXCLUDED.user_agent`,
+    [id(), sessionHash, trainerId, requestIp(req), requestAgent(req), expiresAt]
+  );
+}
+
+async function requireAuth(req, res, next) {
+  if (!req.session?.trainerId) return res.status(401).json({ error: 'Sua sessao expirou. Entre novamente.' });
+  try {
+    const userResult = await pool.query(
+      'SELECT id,name,email,role,is_active FROM trainers WHERE id=$1', [req.session.trainerId]
+    );
+    const user = userResult.rows[0];
+    if (!user || !user.is_active) {
+      req.session.destroy(() => {});
+      res.clearCookie('ironcoach.sid');
+      return res.status(401).json({ error: 'Sua conta esta desativada ou nao existe mais. Entre em contato com o administrador.' });
+    }
+
+    const sessionHash = hashSessionId(req.sessionID);
+    const existing = await pool.query('SELECT revoked_at FROM audit_sessions WHERE session_hash=$1 AND trainer_id=$2', [sessionHash, user.id]);
+    if (existing.rowCount && existing.rows[0].revoked_at) {
+      req.session.destroy(() => {});
+      res.clearCookie('ironcoach.sid');
+      return res.status(401).json({ error: 'Esta sessao foi encerrada pelo administrador. Entre novamente.' });
+    }
+    if (!existing.rowCount) {
+      await recordAuditSession(req, user.id);
+    } else {
+      await pool.query(
+        `UPDATE audit_sessions SET last_seen_at=NOW(), expires_at=$2, ip_address=$3, user_agent=$4
+         WHERE session_hash=$1 AND revoked_at IS NULL`,
+        [sessionHash, new Date(Date.now() + (req.session?.cookie?.maxAge || 12 * 60 * 60 * 1000)), requestIp(req), requestAgent(req)]
+      );
+    }
+    req.authUser = user;
+    req.userRole = user.role || 'trainer';
+    next();
+  } catch (error) {
+    handleError(res, error, 'Nao foi possivel validar sua sessao.');
+  }
+}
+
+function requireAdmin(req, res, next) {
+  return requireAuth(req, res, () => {
+    if (req.userRole !== 'admin') return res.status(403).json({ error: 'Acesso restrito ao administrador geral.' });
+    next();
+  });
+}
+
+// Registra alteracoes bem-sucedidas sem guardar dados pessoais enviados nos formularios.
+app.use('/api', (req, res, next) => {
+  const excluded = ['/login', '/logout', '/setup', '/register'];
+  const isAdminSessionRevoke = req.path.startsWith('/admin/sessions/');
+  const shouldAudit = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !excluded.includes(req.path) && !isAdminSessionRevoke;
+  if (shouldAudit) {
+    res.on('finish', () => {
+      if (res.statusCode < 400 && req.session?.trainerId) {
+        const resource = req.path.startsWith('/students') ? 'aluno'
+          : req.path.startsWith('/plans') ? 'ficha de treino'
+          : req.path.startsWith('/exercises') ? 'exercicio'
+          : req.path.startsWith('/invites') ? 'convite' : 'registro';
+        const verb = req.method === 'POST' ? 'Criou' : req.method === 'DELETE' ? 'Excluiu' : 'Atualizou';
+        logAuditEvent(req, {
+          trainerId: req.session.trainerId,
+          email: req.authUser?.email || null,
+          eventType: 'activity',
+          action: `${verb} ${resource}`,
+          method: req.method,
+          route: req.path,
+          resourceType: resource,
+          resourceId: req.params?.id || null,
+          success: true
+        });
+      }
+    });
+  }
+  next();
+});
 
 async function ownedStudent(trainerId, studentId) {
   const result = await pool.query('SELECT id FROM students WHERE id=$1 AND trainer_id=$2', [studentId, trainerId]);
@@ -146,9 +254,9 @@ app.get('/api/setup-status', async (_req, res) => {
   } catch (error) { handleError(res, error, 'Falha ao verificar a configuracao inicial.'); }
 });
 
-// Um personal autenticado pode gerar convites de uso unico para outros personais.
+// Somente o administrador geral pode gerar convites de uso unico para outros personais.
 // O token em texto puro so e mostrado uma vez; no banco armazenamos apenas seu SHA-256.
-app.post('/api/invites', requireAuth, inviteLimiter, async (req, res) => {
+app.post('/api/invites', requireAdmin, inviteLimiter, async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -217,7 +325,7 @@ app.post('/api/register', registrationLimiter, async (req, res) => {
     }
     const trainerId = id();
     const inserted = await client.query(
-      'INSERT INTO trainers (id,name,email,password_hash) VALUES ($1,$2,$3,$4) RETURNING id,name,email',
+      `INSERT INTO trainers (id,name,email,password_hash,role,is_active) VALUES ($1,$2,$3,$4,'trainer',TRUE) RETURNING id,name,email,role`,
       [trainerId, name, email, passwordHash]
     );
     await client.query(
@@ -232,11 +340,18 @@ app.post('/api/register', registrationLimiter, async (req, res) => {
     return handleError(res, error, 'Nao foi possivel criar a conta.');
   } finally { client.release(); }
 
-  req.session.regenerate(error => {
+  req.session.regenerate(async error => {
     if (error) return handleError(res, error, 'A conta foi criada, mas nao foi possivel iniciar a sessao. Entre com seu e-mail e senha.');
     req.session.trainerId = trainer.id;
     req.session.trainerName = trainer.name;
-    res.status(201).json({ trainer });
+    req.session.trainerRole = 'trainer';
+    req.session.trainerEmail = trainer.email;
+    try {
+      await recordAuditSession(req, trainer.id);
+      await logAuditEvent(req, { trainerId: trainer.id, email: trainer.email, eventType: 'account_created', action: 'Conta de personal criada por convite', method: 'POST', route: '/api/register', resourceType: 'conta' });
+      await logAuditEvent(req, { trainerId: trainer.id, email: trainer.email, eventType: 'login_success', action: 'Login realizado apos cadastro', method: 'POST', route: '/api/register' });
+      res.status(201).json({ trainer });
+    } catch (sessionError) { handleError(res, sessionError, 'Conta criada, mas nao foi possivel iniciar o monitoramento da sessao. Entre novamente.'); }
   });
 });
 
@@ -264,11 +379,22 @@ app.post('/api/setup', loginLimiter, async (req, res) => {
     }
     const trainerId = id();
     const hash = await bcrypt.hash(password, 12);
-    await client.query('INSERT INTO trainers (id,name,email,password_hash) VALUES ($1,$2,$3,$4)', [trainerId, name, email, hash]);
+    await client.query("INSERT INTO trainers (id,name,email,password_hash,role,is_active) VALUES ($1,$2,$3,$4,'admin',TRUE)", [trainerId, name, email, hash]);
     await client.query('COMMIT');
-    req.session.trainerId = trainerId;
-    req.session.trainerName = name;
-    res.status(201).json({ trainer: { id: trainerId, name, email } });
+    req.session.regenerate(async sessionError => {
+      if (sessionError) return handleError(res, sessionError, 'Conta criada, mas nao foi possivel iniciar sua sessao.');
+      req.session.trainerId = trainerId;
+      req.session.trainerName = name;
+      req.session.trainerRole = 'admin';
+      req.session.trainerEmail = email;
+      try {
+        await recordAuditSession(req, trainerId);
+        await logAuditEvent(req, { trainerId, email, eventType: 'account_created', action: 'Conta inicial de administrador criada', method: 'POST', route: '/api/setup', resourceType: 'conta' });
+        await logAuditEvent(req, { trainerId, email, eventType: 'login_success', action: 'Login inicial realizado', method: 'POST', route: '/api/setup' });
+        res.status(201).json({ trainer: { id: trainerId, name, email, role: 'admin' } });
+      } catch (auditError) { handleError(res, auditError, 'Conta criada, mas nao foi possivel iniciar a sessao.'); }
+    });
+    return;
   } catch (error) {
     await client.query('ROLLBACK');
     handleError(res, error, 'Nao foi possivel criar sua conta.');
@@ -279,21 +405,38 @@ app.post('/api/login', loginLimiter, async (req, res) => {
   const email = clean(req.body.email, 190).toLowerCase();
   const password = String(req.body.password || '');
   try {
-    const result = await pool.query('SELECT id,name,email,password_hash FROM trainers WHERE email=$1', [email]);
+    const result = await pool.query('SELECT id,name,email,password_hash,role,is_active FROM trainers WHERE email=$1', [email]);
     const trainer = result.rows[0];
-    if (!trainer || !(await bcrypt.compare(password, trainer.password_hash))) {
-      return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
+    if (!trainer || !trainer.is_active || !(await bcrypt.compare(password, trainer.password_hash))) {
+      await logAuditEvent(req, {
+        trainerId: trainer?.id || null, email: email || null, eventType: 'login_failed',
+        action: 'Tentativa de login malsucedida', method: 'POST', route: '/api/login', success: false,
+        details: { reason: trainer && !trainer.is_active ? 'account_disabled' : 'invalid_credentials' }
+      });
+      return res.status(401).json({ error: 'E-mail ou senha incorretos, ou conta desativada.' });
     }
-    req.session.regenerate(error => {
+    req.session.regenerate(async error => {
       if (error) return handleError(res, error, 'Nao foi possivel iniciar sua sessao.');
       req.session.trainerId = trainer.id;
       req.session.trainerName = trainer.name;
-      res.json({ trainer: { id: trainer.id, name: trainer.name, email: trainer.email } });
+      req.session.trainerRole = trainer.role || 'trainer';
+      req.session.trainerEmail = trainer.email;
+      try {
+        await recordAuditSession(req, trainer.id);
+        await logAuditEvent(req, { trainerId: trainer.id, email: trainer.email, eventType: 'login_success', action: 'Login realizado', method: 'POST', route: '/api/login' });
+        res.json({ trainer: { id: trainer.id, name: trainer.name, email: trainer.email, role: trainer.role || 'trainer' } });
+      } catch (sessionError) { handleError(res, sessionError, 'Nao foi possivel registrar sua sessao.'); }
     });
   } catch (error) { handleError(res, error, 'Falha ao entrar.'); }
 });
 
-app.post('/api/logout', (req, res) => {
+app.post('/api/logout', async (req, res) => {
+  const trainerId = req.session?.trainerId || null;
+  const sessionHash = hashSessionId(req.sessionID);
+  if (trainerId) {
+    await pool.query('UPDATE audit_sessions SET ended_at=NOW(),last_seen_at=NOW() WHERE session_hash=$1 AND trainer_id=$2', [sessionHash, trainerId]).catch(error => console.error('Falha ao encerrar registro da sessao:', error.message));
+    await logAuditEvent(req, { trainerId, email: req.session.trainerEmail || null, eventType: 'logout', action: 'Logout realizado', method: 'POST', route: '/api/logout' });
+  }
   req.session.destroy(error => {
     if (error) return handleError(res, error, 'Nao foi possivel encerrar a sessao.');
     res.clearCookie('ironcoach.sid');
@@ -303,10 +446,93 @@ app.post('/api/logout', (req, res) => {
 
 app.get('/api/me', requireAuth, async (req, res) => {
   try {
-    const result = await pool.query('SELECT id,name,email FROM trainers WHERE id=$1', [req.session.trainerId]);
+    const result = await pool.query('SELECT id,name,email,role,is_active,created_at FROM trainers WHERE id=$1', [req.session.trainerId]);
     if (!result.rowCount) return res.status(401).json({ error: 'Conta nao encontrada.' });
     res.json({ trainer: result.rows[0] });
   } catch (error) { handleError(res, error); }
+});
+
+// Area administrativa: os endpoints sao protegidos no servidor, nao apenas ocultos na interface.
+app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
+  try {
+    const [accounts, activeSessions, loginsToday, students, plans, failedLogins] = await Promise.all([
+      pool.query('SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE is_active)::int AS active FROM trainers'),
+      pool.query(`SELECT COUNT(*)::int AS total FROM audit_sessions
+        WHERE revoked_at IS NULL AND ended_at IS NULL AND expires_at > NOW()
+          AND last_seen_at > NOW() - INTERVAL '15 minutes'`),
+      pool.query("SELECT COUNT(*)::int AS total FROM audit_events WHERE event_type='login_success' AND created_at >= CURRENT_DATE"),
+      pool.query('SELECT COUNT(*)::int AS total FROM students'),
+      pool.query('SELECT COUNT(*)::int AS total FROM workout_plans'),
+      pool.query("SELECT COUNT(*)::int AS total FROM audit_events WHERE event_type='login_failed' AND created_at >= NOW() - INTERVAL '24 hours'")
+    ]);
+    res.json({
+      stats: {
+        trainers: accounts.rows[0].total,
+        activeTrainers: accounts.rows[0].active,
+        activeSessions: activeSessions.rows[0].total,
+        loginsToday: loginsToday.rows[0].total,
+        students: students.rows[0].total,
+        plans: plans.rows[0].total,
+        failedLogins24h: failedLogins.rows[0].total
+      }
+    });
+  } catch (error) { handleError(res, error, 'Falha ao carregar os indicadores administrativos.'); }
+});
+
+app.get('/api/admin/trainers', requireAdmin, async (_req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT t.id,t.name,t.email,t.role,t.is_active,t.created_at,
+        (SELECT MAX(a.created_at) FROM audit_events a WHERE a.trainer_id=t.id AND a.event_type='login_success') AS last_login,
+        (SELECT COUNT(*)::int FROM students s WHERE s.trainer_id=t.id) AS students_count,
+        (SELECT COUNT(*)::int FROM audit_sessions x WHERE x.trainer_id=t.id AND x.revoked_at IS NULL AND x.ended_at IS NULL AND x.expires_at>NOW() AND x.last_seen_at>NOW()-INTERVAL '15 minutes') AS active_sessions
+      FROM trainers t ORDER BY t.created_at ASC LIMIT 200`);
+    res.json({ trainers: result.rows });
+  } catch (error) { handleError(res, error, 'Falha ao listar contas.'); }
+});
+
+app.get('/api/admin/sessions', requireAdmin, async (_req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT s.id,t.name AS trainer_name,t.email,s.ip_address,s.user_agent,s.created_at,s.last_seen_at,s.expires_at,s.revoked_at,s.ended_at,(s.session_hash=$1) AS is_current,
+        CASE WHEN s.revoked_at IS NOT NULL THEN 'revogada'
+             WHEN s.ended_at IS NOT NULL THEN 'encerrada'
+             WHEN s.expires_at <= NOW() THEN 'expirada'
+             WHEN s.last_seen_at > NOW()-INTERVAL '15 minutes' THEN 'ativa'
+             ELSE 'inativa' END AS status
+      FROM audit_sessions s JOIN trainers t ON t.id=s.trainer_id
+      ORDER BY s.last_seen_at DESC LIMIT 100`, [hashSessionId(_req.sessionID)]);
+    res.json({ sessions: result.rows });
+  } catch (error) { handleError(res, error, 'Falha ao listar sessoes.'); }
+});
+
+app.get('/api/admin/activity', requireAdmin, async (req, res) => {
+  const limit = asInt(req.query.limit, 100, 1, 200);
+  try {
+    const result = await pool.query(`
+      SELECT a.id,a.event_type,a.action,a.method,a.route,a.resource_type,a.resource_id,a.ip_address,a.user_agent,a.success,a.details,a.created_at,
+             COALESCE(t.name,a.actor_email,'Conta removida') AS actor_name, COALESCE(t.email,a.actor_email) AS actor_email
+      FROM audit_events a LEFT JOIN trainers t ON t.id=a.trainer_id
+      ORDER BY a.created_at DESC LIMIT $1`, [limit]);
+    res.json({ events: result.rows });
+  } catch (error) { handleError(res, error, 'Falha ao carregar o historico de atividades.'); }
+});
+
+app.post('/api/admin/sessions/:id/revoke', requireAdmin, async (req, res) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.params.id)) {
+    return res.status(400).json({ error: 'Identificador de sessao invalido.' });
+  }
+  try {
+    const currentHash = hashSessionId(req.sessionID);
+    const result = await pool.query(
+      `UPDATE audit_sessions SET revoked_at=NOW()
+       WHERE id=$1 AND revoked_at IS NULL AND session_hash<>$2
+       RETURNING id,trainer_id`, [req.params.id, currentHash]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: 'Sessao nao encontrada, ja encerrada ou pertence ao acesso atual.' });
+    await logAuditEvent(req, { trainerId: req.session.trainerId, email: req.authUser?.email, eventType: 'session_revoked', action: 'Sessao de outro dispositivo revogada', method: 'POST', route: '/api/admin/sessions/:id/revoke', resourceType: 'sessao', resourceId: result.rows[0].id, details: { affectedTrainerId: result.rows[0].trainer_id } });
+    res.json({ ok: true });
+  } catch (error) { handleError(res, error, 'Nao foi possivel revogar a sessao.'); }
 });
 
 app.get('/api/dashboard', requireAuth, async (req, res) => {
@@ -695,6 +921,10 @@ app.use((error, _req, res, _next) => {
 });
 
 initializeDatabase().then(() => {
+  const auditCleanupTimer = setInterval(() => {
+    cleanupAuditHistory().catch(error => console.error('Falha na limpeza do historico de auditoria:', error.message));
+  }, 24 * 60 * 60 * 1000);
+  auditCleanupTimer.unref?.();
   app.listen(PORT, () => console.log(`Iron Coach disponivel na porta ${PORT}`));
 }).catch(error => {
   console.error('Falha ao iniciar o banco de dados:', error);
